@@ -3748,6 +3748,7 @@ dependencies = [
  "rcgen",
  "regex-automata",
  "regex-syntax",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

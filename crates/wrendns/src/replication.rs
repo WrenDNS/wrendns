@@ -168,6 +168,9 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_companion_links(&v) {
         out.push(Feature::CompanionLinks);
     }
+    if shared_uses_companion_node_facts(&v) {
+        out.push(Feature::CompanionNodeFacts);
+    }
     out
 }
 
@@ -186,6 +189,13 @@ fn shared_uses_companion_links(v: &serde_json::Value) -> bool {
             a.iter()
                 .any(|c| c.get("link").and_then(serde_json::Value::as_bool) == Some(true))
         })
+}
+
+/// REQ: API-920 (ADR-1248) — whether one of them has `node_facts` set (it is left out when not).
+fn shared_uses_companion_node_facts(v: &serde_json::Value) -> bool {
+    v.get("companion")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| a.iter().any(|c| c.get("node_facts").is_some()))
 }
 
 /// Whether a shared configuration (as JSON) has a `[cloud]` section: it is left out at its defaults.

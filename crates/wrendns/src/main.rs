@@ -160,6 +160,7 @@ mod names_repair;
 mod names_repair_tests;
 mod network_alerts;
 mod network_dns;
+mod node_facts;
 mod node_managed;
 #[cfg(test)]
 mod node_managed_tests;
@@ -255,6 +256,7 @@ mod upstream_presets;
 mod vqlog;
 mod warm;
 mod watchdog;
+mod zone_apex;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

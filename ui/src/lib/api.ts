@@ -1016,6 +1016,7 @@ export const api = {
   deleteCompanion: (id: string, keepRecord = false) =>
     call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
   // REQ: API-912 (T55.2, ADR-1139) — admin routes for viewing/removing companion block entries.
+  companionNodeFacts: (id: string) => get<S['CompanionNodeFacts']>(`/companions/${enc(id)}/node-facts`),
   companionBlocks: (id: string) => get<S['CompanionBlocksList']>(`/companions/${enc(id)}/blocks`),
   deleteCompanionBlock: (id: string, entry: string) => del<void>(`/companions/${enc(id)}/blocks/${enc(entry)}`),
   deleteAllCompanionBlocks: (id: string) => del<S['CompanionBlocksRemoved']>(`/companions/${enc(id)}/blocks`),

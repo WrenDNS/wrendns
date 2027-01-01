@@ -532,6 +532,16 @@ impl LocalData {
         Vec::new()
     }
 
+    /// REQ: DNS-911 - the name that the reverse record of `ip` gives. Off the query path.
+    #[must_use]
+    pub fn name_of(&self, ip: IpAddr) -> Option<NameBuf> {
+        let rrs = self.lookup(&reverse_name(ip))?;
+        let ptr = rrs.iter().find(|r| r.rtype == rtype::PTR)?;
+        let mut name = NameBuf::default();
+        wrendns_proto::read_name_uncompressed(&ptr.rdata, 0, &mut name).ok()?;
+        Some(name)
+    }
+
     /// REQ: API-919 - whether a wildcard covers a name that something else answers first.
     #[must_use]
     pub fn has_after(&self) -> bool {
@@ -544,6 +554,12 @@ impl LocalData {
 
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    /// REQ: DNS-911 - whether `name` has a record of its own, not only one of a wildcard.
+    #[must_use]
+    pub fn has_exact(&self, name: &NameBuf) -> bool {
+        self.exact.contains_key(name.as_wire())
     }
 
     /// Records for `name`: exact match first, then the closest wildcard. Allocation-free.

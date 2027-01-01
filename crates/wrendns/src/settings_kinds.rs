@@ -171,6 +171,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "default_ttl",
             "companion_discovery",
             "shared_name",
+            "home_domain_answer",
         ],
         ManagedKind::Discovery => DISCOVERY_KEYS,
         ManagedKind::Cmdb => CMDB_KEYS,
@@ -592,6 +593,11 @@ pub(crate) fn prepare(
     {
         obj.remove("hosts_files");
     }
+    // REQ: DNS-911 - `home_domain_status` comes back in the `local` entry (what this node does now), and is
+    // never stored.
+    if kind == ManagedKind::Local {
+        obj.remove("home_domain_status");
+    }
     // `restart_needed` comes back in the dnstap entry (this node's own answer): sending it back as
     // read is fine, and it is never stored.
     if kind == ManagedKind::TelemetryDnstap {
@@ -718,14 +724,17 @@ pub(crate) fn prepare(
     {
         o.remove("record_answers");
     }
-    // REQ: API-919, CLU-010 (ADR-1242) - the same for the two settings by which companions find WrenDNS: with
-    // their defaults they are left out, and a member from before them reads the entry.
+    // REQ: API-919, DNS-911, CLU-010 (ADR-1242, ADR-1245) - the same for the settings by which companions find
+    // WrenDNS and by which the home's domain answers: with their defaults they are left out, and a member
+    // from before them reads the entry.
     if kind == ManagedKind::Local
         && let Value::Object(o) = &mut stored
     {
         for (k, default) in [
             ("companion_discovery", Value::Bool(true)),
             ("shared_name", Value::Null),
+            // REQ: DNS-911 - not set is automatic; "always" and "never" are both stored.
+            ("home_domain_answer", Value::Null),
         ] {
             if o.get(k) == Some(&default) && !file_set(kind, own, k) {
                 o.remove(k);
@@ -747,15 +756,15 @@ pub(crate) fn prepare(
     Ok(stored)
 }
 
-/// REQ: API-919 (ADR-1242) - the two settings by which companions find WrenDNS stand in the `[local]` entry beside
-/// the device names, and another page has them. A request that leaves one out keeps what is in force: a
-/// page or a client that doesn't know them would otherwise switch them back.
+/// REQ: API-919, DNS-911 (ADR-1242) - the settings by which companions find WrenDNS and by which the home's domain
+/// answers stand in the `[local]` entry beside the device names. A request that leaves one out keeps what
+/// is in force: a page or a client that doesn't know them would otherwise switch them back.
 pub(crate) fn keep_discovery(kind: ManagedKind, own: &Config, before: &Value, body: &mut Value) {
     if kind != ManagedKind::Local {
         return;
     }
     if let Value::Object(o) = body {
-        for k in ["companion_discovery", "shared_name"] {
+        for k in ["companion_discovery", "shared_name", "home_domain_answer"] {
             if !o.contains_key(k)
                 && !file_set(kind, own, k)
                 && let Some(v) = before.get(k)

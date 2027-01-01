@@ -23,6 +23,7 @@ use crate::auth::routes::{body, is_https, is_strict_loopback, principal, reason,
 use crate::auth::{
     Auth, CompanionEndedEntry, CompanionIntrospectOutcome, Role, Via, is_relayed, valid_nonce,
 };
+use crate::node_facts::{CompanionNodeFacts, NodeFactsSetting};
 use crate::problem::{Code, Problem};
 
 /// A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests.
@@ -117,6 +118,12 @@ pub struct CompanionEntry {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired: Option<bool>,
+    /// REQ: API-920 — the setting `node_facts` of the entry (administrators; not for a link).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_facts: Option<NodeFactsSetting>,
+    /// REQ: API-920 — what the setting comes to: whether the companion may read the node facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_facts_allowed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +286,10 @@ pub struct CompanionPatch {
     pub header_timeout_s: Option<u16>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// REQ: API-920 — the right to read the node facts. `off`, and anything else that gives no new
+    /// right, is taken here; a change that gives it goes through the guarded row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_facts: Option<NodeFactsSetting>,
     // Weakening fields: accepted during deserialisation only so we can answer 409
     // `weakening_needs_guarded` instead of silently ignoring them.
     #[serde(default)]
@@ -436,6 +447,10 @@ pub struct CompanionSelf {
     pub launch_origins: Vec<String>,
     pub shells: Vec<CompanionShellOrigins>,
     pub time: String,
+    /// REQ: API-920 — whether this companion may read `/self/node-facts`. A node that doesn't know
+    /// the call leaves the field out.
+    #[serde(default)]
+    pub node_facts: bool,
 }
 
 /// Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5).
@@ -857,6 +872,10 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/companions/self/blocks", get(companion_self_blocks))
         .route(
+            "/api/v1/companions/self/node-facts",
+            get(companion_self_node_facts),
+        )
+        .route(
             "/api/v1/companions/self/blocks/{entry}",
             axum::routing::put(put_companion_self_block).delete(delete_companion_self_block),
         )
@@ -873,6 +892,10 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             post(rotate_companion_keys),
         )
         .route("/api/v1/companions/{id}/token", post(issue_companion_token))
+        .route(
+            "/api/v1/companions/{id}/node-facts",
+            get(admin_companion_node_facts),
+        )
         .route(
             "/api/v1/companions/{id}/blocks",
             get(admin_list_companion_blocks).delete(admin_delete_all_companion_blocks),
@@ -973,6 +996,8 @@ pub(crate) async fn list_companions(
             entry.cert_warn_days = None;
             entry.header_timeout_s = None;
             entry.enabled = None;
+            entry.node_facts = None;
+            entry.node_facts_allowed = None;
             entry.product = None;
             entry.cert = None;
             entry.skew_seconds = None;
@@ -1045,6 +1070,16 @@ pub(crate) async fn patch_companion(
         )
         .hint("Preview and confirm this change through /api/v1/guarded/companions."));
     }
+    // REQ: API-920 — the audit says it when the right to read the node facts is changed.
+    let facts_before = patch.node_facts.and_then(|_| {
+        st.backend
+            .companions(true)
+            .companions
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.node_facts)
+    });
+    let facts_asked = patch.node_facts;
     let updated = st
         .backend
         .companion_patch(id.clone(), patch, p.username.clone())
@@ -1058,6 +1093,15 @@ pub(crate) async fn patch_companion(
     };
     let detail = serde_json::json!({ "id": id, "enabled": updated.enabled });
     st.auth.record(&actor, "companion.changed", &id, &detail);
+    if facts_asked.is_some() && facts_asked != facts_before {
+        let detail = serde_json::json!({
+            "id": id,
+            "nodeFacts": updated.node_facts,
+            "before": facts_before,
+            "allowed": updated.node_facts_allowed,
+        });
+        st.auth.record(&actor, "companion.node_facts", &id, &detail);
+    }
     Ok(Json(updated))
 }
 
@@ -1832,6 +1876,57 @@ pub(crate) async fn companion_self_entitlement(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok(resp)
+}
+
+// ---- Node facts (REQ: API-920, ADR-1248)
+
+/// REQ: API-920 (issue #612) — what this node is and which upstreams it asks.
+///
+/// Authenticated by a companion token. Each node answers for itself only. The answer is the node's
+/// own statement: a companion uses it only for DNS traffic from that node to what is stated. It
+/// holds no secret. `403 companion_node_facts_off` without the right (on by default for the
+/// companion `xdr` only).
+#[utoipa::path(get, path = "/api/v1/companions/self/node-facts", tag = "config",
+    responses(
+        (status = 200, body = CompanionNodeFacts, description = "What this node is and what it asks."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required, or the companion has no right to the node facts (`companion_node_facts_off`)."),
+        (status = 429, body = Problem, description = "Per-token rate limit exceeded (60/min).")
+    ))]
+pub(crate) async fn companion_self_node_facts(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let p = principal(&ext)?;
+    let grant = require_companion_token(&ext)?;
+    st.auth
+        .check_companion_node_facts_rate(companion_rate_key(&p, &grant.companion_id), now_secs())?;
+    let facts = st
+        .backend
+        .companion_node_facts(grant.companion_id, true)
+        .await?;
+    Ok(no_store_json(facts))
+}
+
+/// REQ: API-920 (issue #612) — what a companion would read of this node, for its card.
+///
+/// Requires a full administrator session or token. It is this node's own answer, also while the
+/// companion has no right to read it.
+#[utoipa::path(get, path = "/api/v1/companions/{id}/node-facts", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 200, body = CompanionNodeFacts, description = "What this node is and what it asks."),
+        (status = 403, body = Problem, description = "Administrator required."),
+        (status = 404, body = Problem, description = "No companion with that ID that can read it.")
+    ))]
+pub(crate) async fn admin_companion_node_facts(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let _p = require_full_admin(&ext)?;
+    let facts = st.backend.companion_node_facts(id, false).await?;
+    Ok(no_store_json(facts))
 }
 
 // ---- T55.2 companion block hook (REQ: API-912, ADR-1139 points 1-6, 12)

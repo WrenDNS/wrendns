@@ -105,6 +105,39 @@ pub(crate) type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// production implementation is [`GroupUpstreams`]; tests supply canned answers.
 pub(crate) trait Upstreams: Send + Sync {
     fn ask<'a>(&'a self, name: &'a str, qtype: u16) -> Fut<'a, Result<Vec<u8>, String>>;
+
+    /// REQ: API-920 — told the name servers that a lookup found for `zone`.
+    fn found(&self, _zone: &str, _servers: &[Server]) {}
+}
+
+/// The most zones whose name servers are remembered.
+const MAX_KNOWN_ZONES: usize = 16;
+
+/// REQ: API-920 (ADR-1248) — the name servers that this process found for a zone when it had to check
+/// a record there, so that a companion can be told of them without a lookup of its own.
+static KNOWN: std::sync::Mutex<std::collections::BTreeMap<String, Vec<Server>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Remembers the name servers of `zone`.
+pub(crate) fn remember(zone: &str, servers: &[Server]) {
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let zone = lower(zone);
+    if known.len() >= MAX_KNOWN_ZONES && !known.contains_key(&zone) {
+        known.pop_first();
+    }
+    known.insert(zone, servers.to_vec());
+}
+
+/// The name servers that were found for `zone`; empty when this process never looked.
+pub(crate) fn known_servers(zone: &str) -> Vec<Server> {
+    KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&lower(zone))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The default upstream group as the seam: a question goes to the configured upstreams as it is, with
@@ -115,6 +148,10 @@ pub(crate) struct GroupUpstreams {
 }
 
 impl Upstreams for GroupUpstreams {
+    fn found(&self, zone: &str, servers: &[Server]) {
+        remember(zone, servers);
+    }
+
     fn ask<'a>(&'a self, name: &'a str, qtype: u16) -> Fut<'a, Result<Vec<u8>, String>> {
         Box::pin(async move {
             let name = NameBuf::from_presentation(name)
@@ -369,6 +406,7 @@ pub(crate) async fn authoritative_servers(
             "none of the name servers of {zone} has a public address this node may ask"
         )));
     }
+    up.found(&zone, &out);
     Ok(out)
 }
 

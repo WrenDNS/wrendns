@@ -5786,6 +5786,12 @@ impl Backend for ApiBackend {
                         "hosts_files".into(),
                         serde_json::to_value(&cfg.local.hosts_files).unwrap_or_default(),
                     );
+                    // REQ: DNS-911 - read-only too: what the domain itself does on this node now.
+                    let home = crate::name_grants::beacon::home_status(&self.src);
+                    if !home.state.is_empty() {
+                        let home = serde_json::to_value(home).unwrap_or_default();
+                        d.insert("home_domain_status".into(), home);
+                    }
                 }
                 // REQ: OBS-007, API-905 (T40.13) - `restart_needed` is read-only, as `hosts_files`
                 // is: true while the settings in effect differ from the ones the running tap started
@@ -6218,6 +6224,15 @@ impl Backend for ApiBackend {
 
     fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
         crate::companion_keys::introspect_precheck(&self.src, id)
+    }
+
+    fn companion_node_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::node_facts::CompanionNodeFacts, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::node_facts::build(&src, &id, as_companion).await })
     }
 
     fn companion_self_entitlement(
@@ -9467,12 +9482,9 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
         }
-        // REQ: API-919, CLU-010 (ADR-1242)
-        ManagedKind::Local
-            if w.body.is_some()
-                && crate::upgrade_gate::files_set_discovery(&src.file_config.load()) =>
-        {
-            Some(wrendns_cluster::gate::Feature::CompanionDiscovery)
+        // REQ: API-919, DNS-911, CLU-010 (ADR-1242, ADR-1245)
+        ManagedKind::Local if w.body.is_some() => {
+            crate::upgrade_gate::files_set_local_feature(&src.file_config.load())
         }
         // REQ: OBS-902, CLU-010 (T26.10, T26.11, ADR-1122 section 4) - `[map.geoip] databases` and
         // provider fields are left out of the stored entry while default; any non-default value is

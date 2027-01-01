@@ -161,6 +161,8 @@ pub(crate) struct LocTable {
     /// `<slug>.<domain>`: the subtree this node owns.
     apex: NameBuf,
     soa: Box<[u8]>,
+    /// REQ: DNS-911 - no public zone can have the apex, so its SOA and name servers are answered.
+    own_zone: bool,
     ttl: u32,
     pub(crate) private: bool,
     /// Every network of the location, as resolved (the private rule's test).
@@ -191,6 +193,8 @@ pub(crate) enum Hit<'a> {
     Published,
     /// REQ: API-919 - a name by which companions find WrenDNS.
     Companions,
+    /// REQ: DNS-911 - the home's domain itself.
+    HomeDomain,
     /// A name in this location's subtree that is no device: no such name, said locally.
     NoSuchName(&'a str),
 }
@@ -249,7 +253,12 @@ impl DeviceNames {
         explain: bool,
     ) -> Option<(usize, Hit<'a>)> {
         if let Some(n) = self.companions.answer(q, peer, out, edns) {
-            return Some((n, Hit::Companions));
+            let hit = if explain && self.companions.is_home_domain(&q.qname) {
+                Hit::HomeDomain
+            } else {
+                Hit::Companions
+            };
+            return Some((n, hit));
         }
         if self.locs.is_empty() {
             return self
@@ -282,7 +291,23 @@ impl DeviceNames {
                 if let Some(hit) = self.published(q, true, out, edns) {
                     return Some(hit);
                 }
-                return Self::no_such_name(l, q, out, edns).map(|n| (n, Hit::NoSuchName(&l.slug)));
+                let names = self.companions.names(peer);
+                // REQ: DNS-911 - the subtree's own SOA and name servers, with no address. Only where no
+                // public zone can be there: else whoever looks for the public zone would stop here.
+                if l.own_zone
+                    && q.qname == l.apex
+                    && matches!(q.qtype, rtype::SOA | rtype::NS)
+                    && let Some(a) = names
+                {
+                    let mut buf = [0; crate::zone_apex::SOA_MAX];
+                    let soa = a.name_primary(&l.soa, &mut buf);
+                    return crate::zone_apex::zone_records(q, soa, a.servers(), l.ttl, out, edns)
+                        .map(|n| (n, Hit::Location(&l.slug)));
+                }
+                // REQ: DNS-911 - the home's domain in the subtree has an address, so it exists.
+                let exists = q.qname == l.apex || self.companions.holds_home(&q.qname, peer);
+                return Self::no_such_name(l, exists, names, q, out, edns)
+                    .map(|n| (n, Hit::NoSuchName(&l.slug)));
             }
         }
         if let Some(hit) = self.published(q, false, out, edns) {
@@ -327,23 +352,39 @@ impl DeviceNames {
 
     /// The answer for a name in a location's subtree that no device, node or record holds: the
     /// same to everyone, a member of a private location included, so a private name looks like an
-    /// unknown one to an outsider. The apex itself exists (it has names below it): no data.
+    /// unknown one to an outsider. A name that `exists` (the apex has names below it) gets no data.
     fn no_such_name(
         l: &LocTable,
+        exists: bool,
+        names: Option<&crate::zone_apex::Apex>,
         q: &Query<'_>,
         out: &mut [u8],
         edns: Option<EdnsOut<'_>>,
     ) -> Option<usize> {
-        let rc = if q.qname == l.apex {
+        let rc = if exists {
             rcode::NOERROR
         } else {
             rcode::NXDOMAIN
         };
+        let mut buf = [0; crate::zone_apex::SOA_MAX];
+        let soa = names.map_or(&*l.soa, |a| a.name_primary(&l.soa, &mut buf));
         let mut b = ResponseBuilder::new(q, out, rc).ok()?;
         b.authoritative(true)
-            .authority_rdata(&l.apex, rtype::SOA, l.ttl, &l.soa)
+            .authority_rdata(&l.apex, rtype::SOA, l.ttl, soa)
             .ok()?;
         b.finish(edns).ok()
+    }
+
+    /// REQ: DNS-911 - whether a location gives a device the name `name`: its own name there or its flat
+    /// alias. For the home's domain that is only a name of the admin's ([`compose_with_reserved`]). Off the
+    /// query path.
+    pub(crate) fn located_at(&self, name: &NameBuf) -> bool {
+        !self.locs.is_empty()
+            && (self.data.has_exact(name)
+                || self
+                    .locs
+                    .iter()
+                    .any(|l| l.names.has_exact(name) || l.flat.has_exact(name)))
     }
 
     /// [`Self::lookup`] without the source.
@@ -411,7 +452,8 @@ pub(crate) struct Composed {
 }
 
 /// REQ: DNS-023, DSC-909, DSC-910, DSC-916 - composes every device's name. A device's location is
-/// its `[[client]] location` when it has one, else the location whose resolved networks hold its
+/// its `[[client]] location` when it has one (REQ: DNS-911 - `domain` itself only as a `[[client]]`
+/// name), else the location whose resolved networks hold its
 /// address; the router and `[[client]]` data only, never the device inventory's records (DSC-901). Names are claimed in
 /// ADR-901's order (a named device, then a router's name, then mDNS, then the lowest address), the
 /// first claimant keeping a name and every other getting nothing at it: a device that loses its
@@ -521,7 +563,7 @@ pub(crate) fn compose_with_reserved(
     let mut v6_taken: HashSet<Ipv6Addr> = HashSet::new();
     let mut out: Vec<Named> = Vec::new();
     let mut collisions: Vec<Collision> = Vec::new();
-    for (_, ip, label, pin, from_dhcp) in ranked {
+    for (rank, ip, label, pin, from_dhcp) in ranked {
         let by_pin = located.and_then(|l| pin.as_deref().and_then(|s| l.plan.index_of(s)));
         let loc = by_pin.or_else(|| located.and_then(|l| l.resolved.locate(IpAddr::V4(ip))));
         let (fwd, flat) = match (loc, located) {
@@ -535,6 +577,11 @@ pub(crate) fn compose_with_reserved(
             _ if domain.is_empty() => continue,
             _ => (format!("{label}.{domain}"), None),
         };
+        // REQ: DNS-911 - no device gets the home's domain by a name that it gave itself (a location above
+        // the domain composes it), whatever `home_domain_answer` says: only an admin's name does.
+        if rank != NAMED && fwd.eq_ignore_ascii_case(domain) {
+            continue;
+        }
         if apexes.contains(&fwd) {
             collisions.push(Collision {
                 name: fwd,
@@ -689,6 +736,7 @@ pub(crate) fn build_located(
             LocTable {
                 slug: l.slug.as_str().into(),
                 soa: soa_rdata(&apex_text, ttl).into(),
+                own_zone: crate::zone_apex::never_public(&apex_text),
                 apex,
                 ttl,
                 private: l.private,

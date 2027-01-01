@@ -487,6 +487,14 @@ pub(crate) fn uses_companion_links(cfg: &wrendns_config::Config) -> bool {
     cfg.companion.iter().any(|c| c.link)
 }
 
+/// REQ: API-920, CLU-010 (ADR-1248) - whether any companion has `node_facts` set to `on` or `off`, a key
+/// that an older member refuses.
+pub(crate) fn uses_companion_node_facts(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion
+        .iter()
+        .any(|c| c.node_facts != wrendns_config::companion::CompanionNodeFacts::Automatic)
+}
+
 /// REQ: API-917, CLU-010 (ADR-1237) - whether any companion holds `names:own`, which an older member rejects
 /// as an unknown scope.
 fn uses_own_names(cfg: &wrendns_config::Config) -> bool {
@@ -514,6 +522,9 @@ pub(crate) fn enforce_companions(
     }
     if uses_own_names(after) && !uses_own_names(before) {
         enforce(cluster, Feature::CompanionNames)?;
+    }
+    if uses_companion_node_facts(after) && !uses_companion_node_facts(before) {
+        enforce(cluster, Feature::CompanionNodeFacts)?;
     }
     Ok(())
 }
@@ -697,26 +708,35 @@ pub(crate) fn enforce_companion_discovery(
     let off = !a.companion_discovery && b.companion_discovery;
     let named = a.shared_name.is_some() && a.shared_name != b.shared_name;
     if off || named {
-        return enforce(cluster, Feature::CompanionDiscovery);
+        enforce(cluster, Feature::CompanionDiscovery)?;
+    }
+    // REQ: DNS-911, CLU-010 (ADR-1245) - the same for "always" and "never" of the home's domain; going
+    // back to automatic never waits.
+    if a.home_domain_answer.is_some() && a.home_domain_answer != b.home_domain_answer {
+        enforce(cluster, Feature::HomeDomainAnswer)?;
     }
     Ok(())
 }
 
-/// REQ: API-919, CLU-010 (ADR-1242) - whether the files set one of the two: it is then in every stored `[local]`
-/// entry, whatever the request says. What a request sets itself is [`enforce_companion_discovery`]'s.
-pub(crate) fn files_set_discovery(files: &wrendns_config::Config) -> bool {
-    files.file_set.iter().any(|k| {
-        matches!(
-            k.as_str(),
-            "local.companion_discovery" | "local.shared_name"
-        )
-    })
+/// REQ: API-919, DNS-911, CLU-010 (ADR-1242, ADR-1245) - what a write of `[local]` waits for because the files
+/// set one of the newer fields: it is then in every stored entry, whatever the request says. What a
+/// request sets itself is [`enforce_companion_discovery`]'s.
+pub(crate) fn files_set_local_feature(files: &wrendns_config::Config) -> Option<Feature> {
+    let set = |key: &str| files.file_set.iter().any(|k| k == key);
+    if set("local.home_domain_answer") {
+        // A member that knows this one knows the two older ones.
+        Some(Feature::HomeDomainAnswer)
+    } else if set("local.companion_discovery") || set("local.shared_name") {
+        Some(Feature::CompanionDiscovery)
+    } else {
+        None
+    }
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 12] = [
+pub(crate) const HOLDABLE: [Feature; 13] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -729,6 +749,7 @@ pub(crate) const HOLDABLE: [Feature; 12] = [
     Feature::CompanionLinks,
     Feature::Certificates,
     Feature::CompanionCertificates,
+    Feature::CompanionNodeFacts,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -746,6 +767,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::PublicNames => uses_public_names(cfg),
         Feature::Certificates => uses_certificates(cfg),
         Feature::CompanionCertificates => uses_companion_certificates(cfg),
+        Feature::CompanionNodeFacts => uses_companion_node_facts(cfg),
         _ => false,
     }
 }
@@ -783,13 +805,21 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::CloudSync => cfg.cloud.sync = wrendns_config::CloudSync::default(),
         Feature::Companions => cfg.companion.clear(),
         Feature::CompanionLinks => cfg.companion.retain(|c| !c.link),
+        // REQ: API-920 - only the key goes. The node judges the right from the configuration with
+        // it (`node_facts::entry`), so an `off` still holds here.
+        Feature::CompanionNodeFacts => {
+            for c in &mut cfg.companion {
+                c.node_facts = wrendns_config::companion::CompanionNodeFacts::Automatic;
+            }
+        }
         _ => {}
     }
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
 /// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
-/// 256, companions that are only a link 512, certificates 1024, certificates for companions 2048).
+/// 256, companions that are only a link 512, certificates 1024, certificates for companions 2048,
+/// who may read node facts 4096).
 /// The set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
@@ -805,6 +835,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::CompanionLinks => 512,
         Feature::Certificates => 1024,
         Feature::CompanionCertificates => 2048,
+        Feature::CompanionNodeFacts => 4096,
         _ => 0,
     }
 }

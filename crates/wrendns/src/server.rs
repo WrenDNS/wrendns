@@ -240,7 +240,7 @@ pub(crate) fn load_zones(cfg: &Config) -> Result<Vec<crate::pipeline::Zone>, Vec
             }
         }
         info!(zone = %z.name.as_str(), records = data.len(), "zone loaded");
-        let (soa, ns) = apex_soa_ns(&apex, &apex_records, z.negative_ttl);
+        let (soa, ns, own) = apex_soa_ns(&apex, &apex_records, z.negative_ttl);
         zones.push(crate::pipeline::Zone {
             apex,
             data,
@@ -248,6 +248,8 @@ pub(crate) fn load_zones(cfg: &Config) -> Result<Vec<crate::pipeline::Zone>, Vec
             negative_ttl: z.negative_ttl,
             soa,
             ns,
+            own_soa: own.0,
+            own_ns: own.1,
             ttl,
         });
     }
@@ -271,52 +273,55 @@ fn zone_name(token: &str, apex: &wrendns_proto::NameBuf) -> Option<wrendns_proto
     wrendns_proto::NameBuf::from_presentation(text.trim_end_matches('.')).ok()
 }
 
+/// The apex's SOA RDATA, its name servers, and whether each came from the zone file.
+type ApexSoaNs = (Vec<u8>, Vec<wrendns_proto::NameBuf>, (bool, bool));
+
 /// REQ: DNS-018 (T9.18) — a zone's SOA RDATA and name servers: the zone file's apex records,
 /// or made up as resolvers serving local zones do (`localhost.`, `hostmaster.<apex>`, the
-/// negative TTL as MINIMUM).
+/// negative TTL as MINIMUM). REQ: DNS-911 — the flags say which are the file's: a made-up one names
+/// the nodes to clients at home, when their names are known.
 fn apex_soa_ns(
     apex: &wrendns_proto::NameBuf,
     records: &[(String, Vec<String>)],
     negative_ttl: u32,
-) -> (Vec<u8>, Vec<wrendns_proto::NameBuf>) {
+) -> ApexSoaNs {
     let localhost = wrendns_proto::NameBuf::from_presentation("localhost").unwrap_or_default();
-    let soa = records
-        .iter()
-        .find(|(t, _)| t == "SOA")
-        .and_then(|(_, d)| {
-            let [mname, rname, nums @ ..] = d.as_slice() else {
-                return None;
-            };
-            let nums: Vec<u32> = nums.iter().map(|n| n.parse().ok()).collect::<Option<_>>()?;
-            if nums.len() != 5 {
-                return None;
-            }
-            let mut out = zone_name(mname, apex)?.as_wire().to_vec();
-            out.extend_from_slice(zone_name(rname, apex)?.as_wire());
-            for n in nums {
-                out.extend_from_slice(&n.to_be_bytes());
-            }
-            Some(out)
-        })
-        .unwrap_or_else(|| {
-            let hostmaster = zone_name("hostmaster", apex).unwrap_or_default();
-            let serial = u32::try_from(crate::pipeline::unix_now()).unwrap_or(1);
-            let mut out = localhost.as_wire().to_vec();
-            out.extend_from_slice(hostmaster.as_wire());
-            for n in [serial, 3600, 600, 86_400, negative_ttl] {
-                out.extend_from_slice(&n.to_be_bytes());
-            }
-            out
-        });
+    let file_soa = records.iter().find(|(t, _)| t == "SOA").and_then(|(_, d)| {
+        let [mname, rname, nums @ ..] = d.as_slice() else {
+            return None;
+        };
+        let nums: Vec<u32> = nums.iter().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        if nums.len() != 5 {
+            return None;
+        }
+        let mut out = zone_name(mname, apex)?.as_wire().to_vec();
+        out.extend_from_slice(zone_name(rname, apex)?.as_wire());
+        for n in nums {
+            out.extend_from_slice(&n.to_be_bytes());
+        }
+        Some(out)
+    });
+    let own_soa = file_soa.is_some();
+    let soa = file_soa.unwrap_or_else(|| {
+        let hostmaster = zone_name("hostmaster", apex).unwrap_or_default();
+        let serial = u32::try_from(crate::pipeline::unix_now()).unwrap_or(1);
+        let mut out = localhost.as_wire().to_vec();
+        out.extend_from_slice(hostmaster.as_wire());
+        for n in [serial, 3600, 600, 86_400, negative_ttl] {
+            out.extend_from_slice(&n.to_be_bytes());
+        }
+        out
+    });
     let mut ns: Vec<wrendns_proto::NameBuf> = records
         .iter()
         .filter(|(t, _)| t == "NS")
         .filter_map(|(_, d)| zone_name(d.first()?, apex))
         .collect();
+    let own_ns = !ns.is_empty();
     if ns.is_empty() {
         ns.push(localhost);
     }
-    (soa, ns)
+    (soa, ns, (own_soa, own_ns))
 }
 
 /// REQ: FLT-006, DNS-001 (T24.32, ADR-1000) — the IP to MAC map for MAC-keyed clients: the kernel's

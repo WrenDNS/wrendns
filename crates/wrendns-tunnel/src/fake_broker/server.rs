@@ -574,6 +574,14 @@ impl BrokerConn {
         }
     }
 
+    /// `GET /tunnel/v1/blob/<hash>` with the body left to the caller, to read as it comes.
+    pub async fn blob_get_open(&mut self, hash_hex: &str) -> Option<Incoming> {
+        let path = format!("/tunnel/v1/blob/{hash_hex}");
+        let r = req(Method::GET, &path, full(vec![]));
+        let resp = self.send.send_request(r).await.ok()?;
+        (resp.status() == StatusCode::OK).then(|| resp.into_body())
+    }
+
     /// Opens a stream of any method and path (a stream after a `Close`, an unknown path).
     pub async fn raw(&mut self, method: Method, path: &str) -> Result<StatusCode, String> {
         let r = req(method, path, full(vec![]));

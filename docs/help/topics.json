@@ -2311,6 +2311,16 @@
       "docs": "device-names-in-dns"
     },
     {
+      "id": "home-domain-answer",
+      "title": "The home domain itself answers",
+      "term": "Zone apex",
+      "summary": "For clients at home, your home domain can answer with the address your nodes share, or with each node's address. Automatic (the default) does so unless your upstream servers give the domain another address; Always does also then; Never does not. The SOA and name server records that WrenDNS makes up name your nodes, not localhost.",
+      "when": "You want home.example.net to lead to your WrenDNS nodes, also when one node is down. The page is then at http://home.example.net:8053: the port is needed unless the UI listens on 80 or 443.",
+      "example": "With the domain home.example.net and the shared name dns.home.example.net, home.example.net answers the address of dns.home.example.net.",
+      "caution": "Your own record, wildcard, public name, route or rewrite for the domain wins, and so does a device that you name so that a location above the domain calls it exactly like the domain; a name that a device gave itself never gets the domain. A location whose names are under the domain's name does not. With a location at or above the domain, while nothing is added, the location answers the domain with no address: a public web site or another server there is not reached at home. On Automatic, a domain that your upstream servers give another address than WrenDNS's own is left alone, public or private, so a public web site or a server of yours at home keeps working, and nothing is answered until a lookup has said that there is no such address. Always takes such a site away from devices at home. This is so for every domain, home.arpa and lan too, where a router can name a server at home. The card says what happens now. Its SOA and name servers are answered only for a domain that no public zone can have, such as home.arpa or lan.",
+      "docs": "device-names-in-dns"
+    },
+    {
       "id": "routers",
       "title": "Name devices from your routers",
       "term": "Router integration",
@@ -3377,10 +3387,10 @@
       "id": "cloud-sync",
       "title": "Send your filtering policy to WrenDNS Cloud",
       "term": "Policy sync",
-      "summary": "Gives WrenDNS Cloud a signed copy of your filtering policy: groups, quick rules, schedules, the text of the filter lists in use, and the keys of your devices as labels and fingerprints. The cloud uses it to filter your devices away from home while your home cannot be reached. Device names, addresses, local records and passwords stay home. It is off until an admin turns it on.",
+      "summary": "Gives WrenDNS Cloud a signed copy of your filtering policy: groups, quick rules, schedules, and the keys of your devices as labels and fingerprints. The text of the filter lists in use goes with it only once WrenDNS Cloud takes filter lists for your account; today it takes them from no account, so a copy that holds a list is not sent. The cloud uses the copy to filter your devices away from home while your home cannot be reached. Device names, addresses, local records and passwords stay home. It is off until an admin turns it on.",
       "when": "You want devices away from home to be filtered also while your home connection or your nodes are down.",
       "example": "Under Settings -> WrenDNS Cloud -> Policy sync, select Turn on, read the exact copy that will be sent, and agree to it.",
-      "caution": "Admins on the local network only, never agents. A list that you typed in or that has a token in its address stays home until you allow it, because its whole text is sent. What stays home does not apply away from home, so a device can be blocked less there.",
+      "caution": "Admins on the local network only, never agents. A list that you typed in or that has a token in its address stays home until you allow it, because its whole text would leave the house. What stays home does not apply away from home, so a device can be blocked less there.",
       "docs": "wrendns-cloud"
     },
     {
@@ -3521,6 +3531,16 @@
       "example": "A licence line reading 'licensed (12 d left)' means the entitlement is current for 12 more days; 'no entitlement for xdr on this cluster' means the cluster has none, so the companion cannot be enabled.",
       "caution": "A licence that has ended, or was revoked past its billing grace, stops the companion's entry (state licence_ended) and refuses its tickets and API access. An unlinked cluster cannot enable a licensed companion. Companions without a product ID, such as the CMDB, need no licence and work on an unlinked cluster.",
       "docs": "companions"
+    },
+    {
+      "id": "companion-node-facts",
+      "title": "What a companion can read of a node",
+      "term": "Node facts",
+      "summary": "A companion that may read the node facts gets from each node where it answers DNS, which upstreams it asks and what other DNS traffic it makes, so that a security companion does not take that traffic for an attack. It gets no path or query of a DoH address, no account ID, no client, list or token.",
+      "when": "A security companion, such as WrenXDR, raises alerts for the node's own DNS traffic. It is on for the companion with the id xdr and off for every other one.",
+      "example": "The entry xdr shows On (automatic). Choose What it sees to read the answer of this node: the upstream https cloudflare-dns.com port 443 with the addresses in use.",
+      "caution": "The answer is the node's own statement, not a proof: a companion uses it only for DNS traffic from that node to what is stated, and still shows it. Turning it off is saved at once; turning it on is a guarded change.",
+      "docs": "companions.md#what-a-companion-can-read-of-a-node"
     },
     {
       "id": "companion-blocks",

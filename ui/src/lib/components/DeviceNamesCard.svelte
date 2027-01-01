@@ -3,6 +3,8 @@
   // domain devices get names under, their TTL, reverse names, the mDNS switch (disabled while
   // `[clients] mdns` is off), and the count of names answered. The `[clients] mdns` switch is
   // admin-only, on the same card: turning it on opens multicast listening on every node.
+  // REQ: DNS-911 (ADR-1245) — and whether the domain itself answers (automatic, always, never),
+  // with what this node does about it now.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -14,7 +16,8 @@
   let notice = $state('');
 
   // The form (operators and admins).
-  type Form = { domain: string; device_ttl: number; auto_ptr: boolean; default_ttl: number; device_mdns: boolean };
+  type Choice = 'automatic' | 'always' | 'never';
+  type Form = { domain: string; device_ttl: number; auto_ptr: boolean; default_ttl: number; device_mdns: boolean; home_domain_answer: Choice };
   let form = $state<Form | null>(null);
   let preview = $state<S['ConfigChange'] | null>(null);
   let formError = $state<unknown>(null);
@@ -39,6 +42,48 @@
   const cFileSet = $derived(clients?.setByFile ?? []);
   const setByFile = (k: string) => fileSet.includes(k);
   const domainText = $derived(typeof defs.device_domain === 'string' && defs.device_domain ? String(defs.device_domain) : 'off');
+  // REQ: DNS-911 — the setting (`null`: automatic), and the node's own answer about it.
+  const choice = $derived<Choice>(defs.home_domain_answer === true ? 'always' : defs.home_domain_answer === false ? 'never' : 'automatic');
+  const choiceWords: Record<Choice, string> = { automatic: 'Automatic', always: 'Always', never: 'Never' };
+  const home = $derived((defs.home_domain_status ?? {}) as { state?: string; addresses?: string[]; public?: string[]; others?: string[]; located?: boolean });
+  // A location's subtree is at the domain or above it: without an address from WrenDNS the location
+  // answers the domain with none, so what the upstream servers give is not reached at home.
+  const located = $derived(home.located === true);
+  // What the upstream servers give for the domain that is not WrenDNS's own: public, and not.
+  const publicAddresses = $derived((home.public ?? []).join(', '));
+  const otherAddresses = $derived((home.others ?? []).join(', '));
+  const now = $derived.by(() => {
+    switch (home.state) {
+      case 'answers':
+        return `answers with ${(home.addresses ?? []).join(', ')}`;
+      case 'public_address':
+        return located ? 'a location answers it with no address' : 'a public address exists, so it is left alone';
+      case 'other_server':
+        return located ? 'a location answers it with no address' : 'another server answers for it, so it is left alone';
+      case 'looking':
+        return 'waiting to hear whether another server answers for it';
+      case 'own_record':
+        return 'your own record is used';
+      case 'own_wildcard':
+        return 'your own wildcard record is used';
+      case 'own_public_name':
+        return 'your public name is used';
+      case 'own_location_record':
+        return 'a device name of a location is used';
+      case 'own_route':
+        return 'your own route sends it elsewhere';
+      case 'own_rewrite':
+        return 'your own rewrite is used';
+      case 'no_address':
+        return 'nothing yet: no node has an address to give';
+      case 'no_domain':
+        return 'nothing: it needs a domain';
+      case 'off':
+        return 'nothing from WrenDNS';
+      default:
+        return 'not known yet';
+    }
+  });
   const hostsFiles = $derived(Array.isArray(defs.hosts_files) ? (defs.hosts_files as string[]) : []);
 
   async function load() {
@@ -52,9 +97,34 @@
     } catch (e) {
       error = e;
     }
+    ended += 1;
   }
   $effect(() => {
     void load();
+  });
+  // The node works names out every 10 seconds: what it does is read again after a change.
+  let later: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(later));
+  // REQ: DNS-911 — the lookup of the upstream servers can take longer than that: while the node waits
+  // for it, the card reads again every few seconds, for about 2 minutes. Each read that ends, also
+  // one that failed, starts the next.
+  const AGAIN_MS = 3_000;
+  const AGAIN_MAX = 40;
+  let reads = 0;
+  let ended = $state(0);
+  $effect(() => {
+    void ended;
+    if (!local) return;
+    if (home.state && home.state !== 'looking') {
+      reads = 0;
+      return;
+    }
+    if (reads >= AGAIN_MAX) return;
+    const again = setTimeout(() => {
+      reads += 1;
+      void load();
+    }, AGAIN_MS);
+    return () => clearTimeout(again);
   });
 
   function open() {
@@ -67,6 +137,7 @@
       auto_ptr: defs.auto_ptr !== false,
       default_ttl: Number(defs.default_ttl ?? 300),
       device_mdns: defs.device_mdns === true,
+      home_domain_answer: choice,
     };
   }
 
@@ -81,6 +152,7 @@
       device_mdns: f.device_mdns,
       auto_ptr: f.auto_ptr,
       default_ttl: Number(f.default_ttl),
+      home_domain_answer: f.home_domain_answer === 'automatic' ? null : f.home_domain_answer === 'always',
     };
     for (const k of fileSet) delete all[k];
     return all;
@@ -110,6 +182,8 @@
       preview = null;
       notice = 'Saved. Names change within about 10 seconds.';
       await load();
+      clearTimeout(later);
+      later = setTimeout(() => void load(), 11_000);
     } catch (err) {
       formError = err;
     } finally {
@@ -177,6 +251,11 @@
     <dl data-testid="device-names-values">
       <dt>Domain</dt>
       <dd class="mono" data-testid="device-domain">{domainText}{#if fileSet.includes('device_domain')} <span class="muted small">(set by file)</span>{/if}</dd>
+      <dt>The domain itself answers</dt>
+      <dd>
+        <span data-testid="home-domain-answer">{choiceWords[choice]}</span>{#if fileSet.includes('home_domain_answer')} <span class="muted small">(set by file)</span>{/if}
+        <span class="muted small"> · now: <span data-testid="home-domain-now">{now}</span></span>
+      </dd>
       <dt>Names answered now</dt>
       <dd data-testid="device-names-count">{local.answering ?? 0}</dd>
       <dt>TTL of device names</dt>
@@ -193,6 +272,46 @@
       <dt>Hosts files</dt>
       <dd class="mono small">{hostsFiles.length ? hostsFiles.join(', ') : 'none'} <span class="muted small">(read-only: set in the configuration file)</span></dd>
     </dl>
+    {#if located && (home.state === 'public_address' || home.state === 'other_server')}
+      <p class="notice warn small" data-testid="home-domain-location">
+        <strong>A location answers {domainText} with no address.</strong> Your upstream servers give it
+        {publicAddresses || otherAddresses}, which devices at home do not get, so what is there is not reached by
+        that name at home. To lead them to your nodes, set “The domain itself answers” to Always. To lead them to
+        that address, add your own record for the domain.
+      </p>
+    {:else if home.state === 'public_address'}
+      <p class="notice warn small" data-testid="home-domain-public">
+        <strong>{domainText} has a public address</strong> ({publicAddresses}), so WrenDNS adds no address: a public
+        web site there keeps working at home. There is nothing to do to keep it. To lead devices at home to your
+        nodes instead, set “The domain itself answers” to Always.
+      </p>
+    {:else if home.state === 'other_server'}
+      <p class="notice warn small" data-testid="home-domain-other">
+        <strong>Another server answers for {domainText}</strong> ({otherAddresses}), so WrenDNS adds no address:
+        what you reach by that name keeps working. There is nothing to do to keep it. To lead devices at home to
+        your nodes instead, set “The domain itself answers” to Always.
+      </p>
+    {:else if home.state === 'answers' && publicAddresses}
+      <p class="notice warn small" data-testid="home-domain-public">
+        <strong>{domainText} also has a public address</strong> ({publicAddresses}). Devices at home get WrenDNS
+        instead.
+        {#if located}
+          A location has this name or one above it: to lead them to that address, add your own record for the domain.
+        {:else}
+          To keep that address at home, choose Automatic or Never, or add your own record for the domain.
+        {/if}
+      </p>
+    {:else if home.state === 'answers' && otherAddresses}
+      <p class="notice warn small" data-testid="home-domain-other">
+        <strong>Another server answers for {domainText}</strong> ({otherAddresses}). Devices at home get WrenDNS
+        instead.
+        {#if located}
+          A location has this name or one above it: to lead them to that server, add your own record for the domain.
+        {:else}
+          To keep that server, choose Automatic or Never, or add your own record for the domain.
+        {/if}
+      </p>
+    {/if}
     {#if writable && !form}
       <div class="row">
         <button onclick={open} data-testid="device-names-edit">Change device names</button>
@@ -216,6 +335,21 @@
           <span class="warn-text small">local is refused: it belongs to mDNS (RFC 6762). Use home.arpa.</span>
         {/if}
       </label>
+      <label>
+        The domain itself answers
+        <select aria-label="The domain itself answers" bind:value={form.home_domain_answer} disabled={setByFile('home_domain_answer')}>
+          <option value="automatic">Automatic</option>
+          <option value="always">Always</option>
+          <option value="never">Never</option>
+        </select>
+        {#if setByFile('home_domain_answer')}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{/if}
+      </label>
+      <p class="muted small">
+        At home, the domain (such as home.example.net) can answer with the address your nodes share, or with each
+        node's address. Automatic: it does, unless your upstream servers give the domain another address: a public
+        one, such as a public web site's, or one of another server at home. Always: also then. Never: not at all.
+        A record of your own for it wins.<HelpButton id="home-domain-answer" />
+      </p>
       <label>
         TTL of device names (seconds)
         <input type="number" min="0" aria-label="TTL of device names (seconds)" bind:value={form.device_ttl} readonly={setByFile('device_ttl')} />

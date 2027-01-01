@@ -3944,6 +3944,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/self/node-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-920 (issue #612) — what this node is and which upstreams it asks.
+         * @description Authenticated by a companion token. Each node answers for itself only. The answer is the node's
+         *     own statement: a companion uses it only for DNS traffic from that node to what is stated. It
+         *     holds no secret. `403 companion_node_facts_off` without the right (on by default for the
+         *     companion `xdr` only).
+         */
+        get: operations["companion_self_node_facts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/self/token/rotated": {
         parameters: {
             query?: never;
@@ -4038,6 +4061,27 @@ export interface paths {
          *     (forwarding from a replica) and records `companion.block.remove` in the audit log.
          */
         delete: operations["admin_delete_companion_block"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/node-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-920 (issue #612) — what a companion would read of this node, for its card.
+         * @description Requires a full administrator session or token. It is this node's own answer, also while the
+         *     companion has no right to read it.
+         */
+        get: operations["admin_companion_node_facts"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5957,9 +6001,13 @@ export interface paths {
          * @description The body has the fields of `[local]` that name devices: `device_domain` (a domain such as
          *     `home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce
          *     over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:
-         *     `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A
-         *     field that is left out goes back to the file's value or the default, but these two stay as they are. `hosts_files` is set in
-         *     the file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
+         *     `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share); and
+         *     `home_domain_answer`: whether the domain itself answers with that address, or the nodes'. `null`
+         *     (automatic, the default): it answers unless the upstream servers give the domain another address; `true`: always;
+         *     `false`: never. A field that is left out goes back to the file's value or the default, but these three
+         *     stay as they are. `hosts_files` is set in the file only. The entry's `home_domain_status` says what
+         *     this node does now, and whether a location's subtree is at the domain or above it (`located`); it is
+         *     read-only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
          *     Names change within about 10 seconds on every node, with no restart.
          */
         put: operations["put_local"];
@@ -11765,8 +11813,8 @@ export interface components {
             name: string;
             /**
              * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
-             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
-             *     it).
+             *     `private` (it stays home until an admin ticks it), `licence` (it may not be passed on, so it stays
+             *     home whoever ticks it) or `unavailable` (this node holds no text of it).
              */
             state: string;
         };
@@ -11787,8 +11835,8 @@ export interface components {
         /** @description What the cloud is not told, counted. It never says the name or address itself. */
         CloudSyncOmitted: {
             /**
-             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
-             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_licence`,
+             *     `list_unavailable` or `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
              */
             code: string;
             /** Format: int32 */
@@ -11880,7 +11928,8 @@ export interface components {
             served?: components["schemas"]["CloudSyncVersion"] | null;
             /**
              * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
-             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     `checking`, `waiting_members`, `in_use`, `lists_not_taken` (it uses a list, and the cloud takes none
+             *     for this account: it is not sent), `stale` (the cloud holds a later copy, as after a
              *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
              */
             state: string;
@@ -11924,6 +11973,11 @@ export interface components {
             lists: components["schemas"]["CloudSyncList"][];
             /** @description A configuration file sets the ticked lists, and wins. */
             listsByFile: boolean;
+            /**
+             * @description REQ: CLD-924 — `false`: the cloud that this node is connected to does not take filter lists for this
+             *     account, so no copy that uses one is sent. Absent while the node is not connected.
+             */
+            listsTaken?: boolean | null;
             /**
              * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
              *     and it cannot be turned on. Absent while the node is not connected.
@@ -12878,7 +12932,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_certificate_not_granted" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_certificate_not_granted" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "companion_node_facts_off" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -13173,6 +13227,9 @@ export interface components {
             link?: boolean;
             managedName?: string | null;
             minRole?: string | null;
+            nodeFacts?: components["schemas"]["NodeFactsSetting"] | null;
+            /** @description REQ: API-920 — what the setting comes to: whether the companion may read the node facts. */
+            nodeFactsAllowed?: boolean | null;
             nodes?: components["schemas"]["CompanionNodeHealth"][] | null;
             /**
              * @description Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or
@@ -13253,6 +13310,33 @@ export interface components {
             detail: string;
             /** @description `record`, `zone`, `hosts`, `device`, `companion`, or `node`. */
             kind: string;
+        };
+        /** @description REQ: API-920 — the answer of `GET /api/v1/companions/self/node-facts`. */
+        CompanionNodeFacts: {
+            /** @description The node's own addresses. */
+            addresses: string[];
+            /** @description Always `true`: the node answers DNS. */
+            dns_server: boolean;
+            dns_traffic: components["schemas"]["NodeFactsTraffic"][];
+            /** @description As `Self.issuer`. */
+            issuer: string;
+            links: components["schemas"]["NodeFactsLink"][];
+            listeners: components["schemas"]["NodeFactsListener"][];
+            /** @description As `Self.node`. */
+            node: string;
+            planned: components["schemas"]["NodeFactsPlanned"][];
+            /** @description The node asks the root servers and the name servers below them itself. */
+            resolves_from_root: boolean;
+            schema: string;
+            shared_addresses: components["schemas"]["NodeFactsShared"][];
+            /** @description When the node made the answer (RFC 3339). */
+            time: string;
+            upstreams: components["schemas"]["NodeFactsUpstream"][];
+            /**
+             * Format: int32
+             * @description The answer counts this long after `time`.
+             */
+            valid_for_s: number;
         };
         /** @description Per-node health reading for a companion (T31.20 §8.2). */
         CompanionNodeHealth: {
@@ -13354,6 +13438,7 @@ export interface components {
             label?: string | null;
             link?: unknown;
             minRole?: unknown;
+            nodeFacts?: components["schemas"]["NodeFactsSetting"] | null;
             pages?: components["schemas"]["CompanionPageInfo"][] | null;
             product?: unknown;
             record?: unknown;
@@ -13381,6 +13466,11 @@ export interface components {
             linked: boolean;
             min_role: string;
             node: string;
+            /**
+             * @description REQ: API-920 — whether this companion may read `/self/node-facts`. A node that doesn't know
+             *     the call leaves the field out.
+             */
+            node_facts?: boolean;
             /** @description `null` in version 1 (entitlements wait for T36.18, §7.14.13). */
             product?: string | null;
             record: string;
@@ -20605,6 +20695,95 @@ export interface components {
             step: string;
             to: string;
         };
+        NodeFactsLink: {
+            host: string;
+            kind: components["schemas"]["NodeFactsLinkKind"];
+            /** Format: int32 */
+            port: number;
+        };
+        /**
+         * @description An outbound link that looks regular from outside.
+         * @enum {string}
+         */
+        NodeFactsLinkKind: "cloud_tunnel";
+        /** @description Where the node answers DNS. */
+        NodeFactsListener: {
+            addresses: string[];
+            /** Format: int32 */
+            port: number;
+            protocol: components["schemas"]["NodeFactsListenerProtocol"];
+        };
+        /**
+         * @description A protocol of one of the node's own DNS listeners.
+         * @enum {string}
+         */
+        NodeFactsListenerProtocol: "udp" | "tcp" | "dot" | "doh" | "doh3" | "doq";
+        /** @description Work that is running or has a set time. */
+        NodeFactsPlanned: {
+            /** @description RFC 3339; `null` when not known. */
+            end?: string | null;
+            kind: components["schemas"]["NodeFactsPlannedKind"];
+            /** @description RFC 3339; `null` when not known. */
+            start?: string | null;
+            state: components["schemas"]["NodeFactsPlannedState"];
+        };
+        /** @enum {string} */
+        NodeFactsPlannedKind: "update_rollout" | "certificate_renewal";
+        /** @enum {string} */
+        NodeFactsPlannedState: "running" | "scheduled";
+        /** @description A server that the node asks. */
+        NodeFactsServer: {
+            addresses: string[];
+            /** @description A name or an address. */
+            host: string;
+            /** Format: int32 */
+            port: number;
+        };
+        /**
+         * @description The setting of a companion's entry: `automatic` (on for the companion `xdr`, off otherwise), `on`
+         *     or `off`.
+         * @enum {string}
+         */
+        NodeFactsSetting: "automatic" | "on" | "off";
+        /** @description A shared address of the cluster, or of a load balancer in front of it. */
+        NodeFactsShared: {
+            address: string;
+            /** @description Whether this node holds the address now. */
+            held: boolean;
+        };
+        /** @description One kind of other DNS traffic that is configured. */
+        NodeFactsTraffic: {
+            kind: components["schemas"]["NodeFactsTrafficKind"];
+            /** @description The servers, as far as the node knows them already. */
+            servers: components["schemas"]["NodeFactsServer"][];
+            /** @description The zones it is about. */
+            zones: string[];
+        };
+        /**
+         * @description A kind of DNS traffic that the node makes besides asking its upstreams.
+         * @enum {string}
+         */
+        NodeFactsTrafficKind: "name_lookup" | "certificate_check" | "record_check" | "dns_update" | "network_dns_check" | "listener_probe" | "root_zone_copy";
+        /** @description One upstream of the node. */
+        NodeFactsUpstream: {
+            /** @description The addresses that the node knows for it now; empty when it has none yet. */
+            addresses: string[];
+            /** @description A host name or an address; `null` for `recursive`, which has none. */
+            host?: string | null;
+            /** @description The host name is cut to its registrable domain, because a label of it may be an account ID. */
+            host_shortened: boolean;
+            name: string;
+            /** Format: int32 */
+            port: number;
+            protocol: components["schemas"]["NodeFactsUpstreamProtocol"];
+            /** @description The node reaches it through a proxy or a relay, so its traffic goes there instead. */
+            through_proxy: boolean;
+        };
+        /**
+         * @description How the node talks to an upstream.
+         * @enum {string}
+         */
+        NodeFactsUpstreamProtocol: "udp" | "tcp" | "tls" | "https" | "h3" | "quic" | "dnscrypt" | "recursive";
         /** @description A node that stands out on one metric, or a note on why it only looks like it does. */
         NodeFinding: {
             detail: string;
@@ -33229,6 +33408,53 @@ export interface operations {
             };
         };
     };
+    companion_self_node_facts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What this node is and what it asks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionNodeFacts"];
+                };
+            };
+            /** @description Invalid, rotated, disabled, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required, or the companion has no right to the node facts (`companion_node_facts_off`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Per-token rate limit exceeded (60/min). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     companion_self_rotated_token: {
         parameters: {
             query?: never;
@@ -33506,6 +33732,47 @@ export interface operations {
                 };
             };
             /** @description No block entry with that identifier owned by this companion. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_companion_node_facts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What this node is and what it asks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionNodeFacts"];
+                };
+            };
+            /** @description Administrator required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No companion with that ID that can read it. */
             404: {
                 headers: {
                     [name: string]: unknown;

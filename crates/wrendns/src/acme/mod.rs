@@ -588,6 +588,51 @@ impl Worker {
     }
 }
 
+/// REQ: API-920 (ADR-1248) - the certificate work of this node as a companion is told of it, without a
+/// name: whether an order runs, and the earliest set time of a renewal. Only on the node that orders.
+pub(crate) fn planned(src: &Sources, now: i64) -> (bool, Option<i64>) {
+    if issuer(src).is_err() || restored::asks(src).is_some() {
+        return (false, None);
+    }
+    let w = worker();
+    let cfg = src.config.load();
+    let running = lock(&w.running).is_some() || src.name_grants.certificates.running();
+    let mut next: Option<i64> = None;
+    let mut at = |of: i64, renew_at: i64, next_try: i64| {
+        if of > 0 {
+            // A renewal that failed waits for its next try; one that is due runs now.
+            let t = renew_at.max(next_try).max(now);
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
+    };
+    for e in cfg
+        .certificate
+        .iter()
+        .filter(|e| e.enabled && !e.is_companions())
+    {
+        let have = store::stored_chain(src, e.name.as_str())
+            .and_then(|c| store::facts(&c, &ca(e).roots, now));
+        if have.is_some() && keeps_trusted(e, have.as_ref()).is_none() {
+            let t = w.track(src, e);
+            at(t.of, t.renew_at, t.next_try);
+        }
+    }
+    if wrendns_config::certificate::companions(&cfg).is_some_and(|e| e.enabled)
+        && let Some(a) = src.auth.get()
+    {
+        let rows = crate::name_grants::store::rows(a.state()).unwrap_or_default();
+        for c in rows
+            .iter()
+            .filter(|(_, r)| !r.on_hold)
+            .filter_map(|(_, r)| r.certificate.as_ref().filter(|c| c.allowed))
+        {
+            let n = crate::name_grants::issued::note(a.state(), &c.name);
+            at(n.of, n.renew_at, n.next_try);
+        }
+    }
+    (running, next)
+}
+
 fn meta(name: &str) -> String {
     format!("acme:{name}")
 }

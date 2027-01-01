@@ -11,6 +11,7 @@ use super::*;
 use crate::auth::ThroughTunnel;
 use crate::auth::routes::{COOKIE, HOST_COOKIE, TlsConnection};
 use crate::companions_api::{CompanionEntry, CompanionPageInfo};
+use crate::node_facts::NodeFactsSetting;
 
 fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
     CompanionEntry {
@@ -44,6 +45,8 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         header_timeout_s: Some(30),
         enabled: Some(enabled),
         paired: None,
+        node_facts: None,
+        node_facts_allowed: None,
         product: None,
         cert: None,
         skew_seconds: None,
@@ -1652,6 +1655,117 @@ async fn api_912_per_token_write_rate_limit_returns_429_with_retry_after() {
         .unwrap();
     let (s_other, _, _) = send(&app, req_other).await;
     assert_ne!(s_other, StatusCode::TOO_MANY_REQUESTS);
+}
+
+// REQ: API-920, API-906 (issue #612, ADR-1248) - the node facts call: a companion token only (no
+// token, a user's or an administrator's token are refused), `403 companion_node_facts_off` without
+// the right, `Cache-Control: no-store`, 60 calls a minute per token; the administrator's read of the
+// same answer; and the audit entry when the switch is changed.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_920_node_facts_call_rights_rate_limit_and_audit() {
+    const CALL: &str = "/api/v1/companions/self/node-facts";
+    let (app, fake) = app();
+    let mut xdr = sample_entry("xdr", "viewer", true);
+    xdr.node_facts = Some(NodeFactsSetting::Automatic);
+    xdr.node_facts_allowed = Some(true);
+    let mut hub = sample_entry("hub", "viewer", true);
+    hub.node_facts = Some(NodeFactsSetting::Automatic);
+    hub.node_facts_allowed = Some(false);
+    *fake.companions.lock().unwrap() = vec![xdr, hub];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = |id: &str| {
+        app.auth
+            .issue_companion_token(id, &["companion:self".into()], now)
+            .unwrap()
+    };
+    let (xdr, hub) = (token("xdr"), token("hub"));
+    let get = |path: &str, bearer: Option<&str>| {
+        let mut r = Request::get(path);
+        if let Some(t) = bearer {
+            r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        r.body(Body::empty()).unwrap()
+    };
+
+    let (status, headers, v) = send(&app, get(CALL, Some(&xdr))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(v["schema"], "wrendns.companion.node-facts/1");
+    let (status, _, v) = send(&app, get(CALL, Some(&hub))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "companion_node_facts_off");
+    let (status, _, _) = send(&app, get(CALL, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // An administrator isn't a companion on this call, and a companion isn't one on the other.
+    let as_admin = |path: &str| app.signed_in("GET", path, serde_json::Value::Null);
+    let (status, _, v) = send(&app, as_admin(CALL)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "companion_token_refused");
+    for id in ["xdr", "hub"] {
+        let path = format!("/api/v1/companions/{id}/node-facts");
+        let (status, headers, v) = send(&app, as_admin(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{id}: {v}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let (status, _, v) = send(&app, get(&path, Some(&xdr))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(v["code"], "companion_token_refused");
+    }
+    let viewer = app
+        .auth
+        .create_user(
+            "vic",
+            "correct horse battery",
+            auth::Role::Viewer,
+            false,
+            NOW,
+        )
+        .unwrap();
+    let (cookie, csrf) = app.session_for(&viewer);
+    let (status, _, _) = send(
+        &app,
+        with_session(
+            &cookie,
+            &csrf,
+            "GET",
+            "/api/v1/companions/xdr/node-facts",
+            serde_json::Value::Null,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 60 a minute for each token: the first call above was one.
+    for i in 1..60 {
+        let (status, _, v) = send(&app, get(CALL, Some(&xdr))).await;
+        assert_eq!(status, StatusCode::OK, "call {i}: {v}");
+    }
+    let (status, headers, v) = send(&app, get(CALL, Some(&xdr))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "rate_limited");
+    assert!(headers.get(header::RETRY_AFTER).is_some());
+
+    // The switch is in the audit log.
+    let (status, _, v) = send(
+        &app,
+        app.signed_in(
+            "PATCH",
+            "/api/v1/companions/xdr",
+            serde_json::json!({ "nodeFacts": "off" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["nodeFacts"], "off");
+    let log = format!(
+        "{:?}",
+        app.auth.state().audit_page(None, 100, None, None).unwrap()
+    );
+    assert!(log.contains("companion.node_facts"), "{log}");
 }
 
 // REQ: DSC-907 (T31.16; ADR-1187) - only companion `cmdb` holding `cmdb:observe` may GET

@@ -544,6 +544,7 @@ fn parse_bucket(bucket: Vec<Unit>, budget: usize, tmp: &Path, tag: &str) -> io::
 struct ListMeta {
     name: String,
     source_hash: String,
+    source: Option<snapshot::ManifestSource>,
     options: ListOptions,
 }
 
@@ -626,6 +627,23 @@ fn build(
         .map(|l| ListMeta {
             name: l.name.clone(),
             source_hash: l.source_hash.clone(),
+            source: match &l.data {
+                ListData::Stored(s) => {
+                    // Where this very text came from: nothing when the metadata is of another one.
+                    let meta = s.load_meta(&l.name);
+                    let of_it = meta.content_hash.as_deref() == Some(l.source_hash.as_str());
+                    meta.content_source.filter(|_| of_it).and_then(|from| {
+                        let info = s.source_info(&l.name, &l.source_hash)?;
+                        Some(snapshot::ManifestSource {
+                            info,
+                            bytes: l.size,
+                            from: crate::fetch::content_hash(from.as_bytes()),
+                        })
+                    })
+                }
+                // Not from the store, so nobody can ask for it.
+                ListData::Bytes(_) => None,
+            },
             options: l.options,
         })
         .collect();
@@ -862,6 +880,7 @@ fn manifest_lists(inputs: &[ListMeta]) -> Vec<ManifestList> {
             id: u16::try_from(i).unwrap_or(u16::MAX),
             name: l.name.clone(),
             source_hash: l.source_hash.clone(),
+            source: l.source.clone(),
             kind: l.options.kind,
             match_mode: l.options.match_mode,
             format: l.options.format,

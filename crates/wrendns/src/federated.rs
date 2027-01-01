@@ -5003,6 +5003,14 @@ impl Backend for Federated {
     fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
         self.local.companion_introspect_precheck(id)
     }
+    // REQ: API-920 - each node speaks for itself only: never asked of another member.
+    fn companion_node_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::node_facts::CompanionNodeFacts, Problem>> {
+        self.local.companion_node_facts(id, as_companion)
+    }
     fn companion_self_entitlement(
         &self,
         id: String,
